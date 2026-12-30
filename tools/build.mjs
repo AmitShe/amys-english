@@ -19,7 +19,7 @@ const inline = code=>code.replace(/assets\/[\w./-]+\.(?:webp|woff2|png)/g,path=>
   if(path.endsWith(".woff2") || path.endsWith("island.webp") || path.endsWith("tall.webp"))delete files[path];
   return content;
 });
-let page = inline(read('index.html').replace(/<link rel="manifest"[^>]*>/g, '').replace('<link rel="stylesheet" href="style.css">',()=>'<style>'+read('style.css')+'</style>'));
+let page = inline(read('index.html').replace(/\?v=\d+/g,'').replace(/<link rel="manifest"[^>]*>/g, '').replace('<link rel="stylesheet" href="style.css">',()=>'<style>'+read('style.css')+'</style>'));
 page=page.replace('<script src="src/clips.js">',()=>'<script>window.bundle='+JSON.stringify(files)+'</script>\n  <script src="src/clips.js">')
   .replace(/<script src="([\w/.-]+\.js)"><\/script>/g,(_,src)=>'<script>\n'+read(src)+'\n</script>');
 writeFileSync('../Amys-English.html',page+'\n<!--\n'+read('assets/rubik-license.txt')+'\n-->\n');

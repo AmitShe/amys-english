@@ -8,7 +8,9 @@ const context = createContext({ window: {} });
 for (const filename of ['src/lessons.js', 'src/clips.js']) {
   runInContext(read(filename).toString(), context, { filename });
 }
-const { flights, names, prizeNames, topics, translateMood } = runInContext('lessons', context);
+const {
+  flights, names, prizeNames, topics, translateMood, match, letterWords, hobby
+} = runInContext('lessons', context);
 const { clips } = context.window;
 const colors = { apple: 'red', lemon: 'yellow', cat: 'black', dog: 'brown', horse: 'brown', pig: 'pink' };
 const moods = ['happy', 'sad', 'scared', 'sleepy', 'hungry', 'hot', 'cold'];
@@ -17,11 +19,11 @@ const actions = {
   basketball: 'play basketball', baseball: 'play baseball', football: 'play football'
 };
 const kinds = {
-  plural: ['listen', 'gap', 'build', 'say'],
-  words: ['listen', 'build', 'say'],
+  plural: ['quantity'],
+  words: ['listen'],
   size: ['compare'],
   mood: ['listen', 'feel'],
-  play: ['listen', 'prefer'],
+  play: ['listen', 'favorite'],
   abc: ['match']
 };
 
@@ -34,9 +36,6 @@ function picture(file) {
 function word(id) {
   assert.match(names[id], /[א-ת]/, id);
   picture('pics/' + id);
-}
-function recorded(line) {
-  assert.ok(Object.hasOwn(clips, line), 'Missing recording for ' + line);
 }
 
 test('six topics have three flights each, with four turns and a distinct prize per flight', () => {
@@ -56,53 +55,41 @@ test('six topics have three flights each, with four turns and a distinct prize p
 });
 
 function checkAnswer(q) {
-  if (['feel', 'prefer', 'say'].includes(q.kind)) {
-    // Personal choices and self-reported speech must have no wrong answer.
+  // A learner can answer with a picture, a number or a single letter.
+  for (const field of ['parts', 'extra', 'question', 'start']) assert.equal(q[field], undefined);
+  assert.ok(q.options.length >= 2);
+  assert.equal(new Set(q.options).size, q.options.length);
+  if (q.kind === 'feel' || q.kind === 'favorite') {
     assert.equal(q.correct, undefined);
-  } else if (q.kind === 'build') {
-    const tiles = q.extra ? [...q.parts, q.extra] : [...q.parts];
-    assert.equal(new Set(tiles).size, tiles.length);
-    assert.equal(q.parts.join(' ') + '.', q.line);
   } else {
-    assert.ok(q.options.length >= 2);
-    assert.equal(new Set(q.options).size, q.options.length);
     assert.equal(q.options.filter(v => v === q.correct).length, 1, q.line);
+    assert.match(q.translation, /[א-ת]/);
   }
   if (q.id) word(q.id);
-  if (q.kind !== 'match') recorded(q.line);
-  if (q.kind !== 'feel') assert.match(q.translation, /[א-ת]/);
-  if (q.kind === 'listen' && typeof q.correct === 'string') {
-    assert.equal(q.correct, q.id);
-    q.options.forEach(word);
-  }
+  if (q.kind === 'listen') assert.equal(q.correct, q.id);
+  if (['listen', 'feel', 'favorite'].includes(q.kind)) q.options.forEach(word);
 }
 
 const checks = {
   plural(q) {
-    assert.ok(Number.isInteger(q.n) && q.n >= 1 && q.n <= 3);
+    assert.equal(q.options.length, 2);
+    assert.ok(q.options.includes(1));
+    assert.ok(q.options.every(n => Number.isInteger(n) && n >= 1 && n <= 3));
+    assert.equal(q.correct, q.n);
     assert.ok(colors[q.id]);
     const verb = q.n === 1 ? 'is' : 'are';
     const noun = q.id + (q.n === 1 ? '' : 's');
     assert.equal(q.line, `The ${noun} ${verb} ${colors[q.id]}.`);
     assert.equal(q.verb, verb);
-    assert.deepEqual([...q.parts], ['The ' + noun, verb, colors[q.id]]);
-    if (q.kind === 'gap') {
-      assert.deepEqual(new Set(q.options), new Set(['is', 'are']));
-      assert.equal(q.correct, verb);
-    }
-    if (q.kind === 'build') assert.equal(q.extra, q.n === 1 ? 'are' : 'is');
-    if (q.kind === 'listen') {
-      assert.equal(q.correct, q.n);
-      // "The apples" describes any plural group, so two plural options would be ambiguous.
-      assert.equal(q.options.filter(n => (n === 1) === (q.n === 1)).length, 1);
-    }
-    if (q.kind === 'say') assert.equal(q.question, `What color ${verb} the ${noun}?`);
+    const count = ['', 'אחד', 'שני', 'שלושה'][q.n];
+    const plural = {apple:'תפוחים', lemon:'לימונים', dog:'כלבים', pig:'חזירים', horse:'סוסים', cat:'חתולים'};
+    const phrase = q.n === 1 ? names[q.id]+' '+count : count+' '+plural[q.id];
+    assert.equal(q.title, 'איפה יש '+phrase+'?');
   },
   words(q) {
     assert.ok(colors[q.id]);
     assert.equal(q.line, `I see a ${colors[q.id]} ${q.id}.`);
-    assert.deepEqual([...q.parts], ['I see a', colors[q.id], q.id]);
-    if (q.kind === 'say') assert.equal(q.question, 'What do you see?');
+    assert.ok(q.options.every(id => colors[id]));
   },
   size(q) {
     assert.equal(q.options.length, 2);
@@ -117,8 +104,6 @@ const checks = {
       assert.equal(q.line, 'How are you?');
       assert.deepEqual([...q.options].sort(), [...moods].sort());
       for (const id of q.options) {
-        word(id);
-        recorded("I'm " + id + '.');
         assert.match(translateMood(id), /[א-ת]/);
       }
     } else {
@@ -128,26 +113,36 @@ const checks = {
     }
   },
   play(q) {
-    assert.ok(actions[q.id]);
-    const verb = actions[q.id];
-    const noun = { dance: 'Dancing', sing: 'Singing' }[q.id] || q.id[0].toUpperCase() + q.id.slice(1);
-    if (q.kind === 'prefer') {
-      assert.equal(q.word, noun + '.');
-      recorded(q.word);
-      assert.equal(q.line, 'I like to ' + verb + '.');
-      assert.equal(q.negative, "I don't like to " + verb + '.');
-      assert.match(q.noText, /לא אוהבת/);
+    if (q.kind === 'favorite') {
+      assert.equal(q.line, null);
+      assert.deepEqual([...q.options].sort(), Object.keys(actions).sort());
+      for (const id of q.options) {
+        const answer = hobby(id);
+        assert.equal(answer.id, id);
+        assert.equal(answer.line, 'I like to ' + actions[id] + '.');
+        assert.match(answer.translation, /אני אוהבת/);
+      }
     } else {
       assert.ok(q.options.every(id => actions[id]));
-      assert.ok([noun + '.', 'I like to ' + verb + '.'].includes(q.line));
+      const noun = { dance: 'Dancing', sing: 'Singing' }[q.id] || q.id[0].toUpperCase() + q.id.slice(1);
+      assert.ok([noun + '.', 'I like to ' + actions[q.id] + '.'].includes(q.line));
     }
   },
   abc(q) {
-    const lower = q.id[0], upper = lower.toUpperCase();
+    const lower = 'abcdefghijklmnopqrstuvwxyz'[q.index], upper = lower.toUpperCase();
+    assert.equal(q.id, letterWords[q.index]);
+    assert.equal(q.id[0], lower);
+    assert.equal(q.upper, upper);
+    assert.equal(q.lower, lower);
+    assert.equal(q.line, upper);
+    assert.equal(q.translation, names[q.id]);
     assert.ok([lower, upper].includes(q.prompt));
     assert.equal(q.correct, q.prompt === lower ? upper : lower);
+    assert.equal(q.options.length, 2);
+    assert.ok(q.options.every(v => (q.prompt === lower ? /^[A-Z]$/ : /^[a-z]$/).test(v)));
     assert.equal(q.options.filter(v => v.toLowerCase() === lower).length, 1);
-    assert.equal(q.line, upper + lower + ' · ' + q.id);
+    const shown = [q.prompt, ...q.options];
+    assert.ok(!(shown.includes('I') && shown.includes('l')), 'Ambiguous I / l');
   }
 };
 
@@ -163,11 +158,51 @@ for (const [id, rounds] of Object.entries(flights)) {
   }
 }
 
-test('the letter rounds span A–L and both cases', () => {
+test('each noun has adjacent singular and plural turns with the same two pictures', () => {
+  const seen = [];
+  for (const round of flights.plural) {
+    for (const offset of [0, 2]) {
+      const [a, b] = round.slice(offset, offset + 2);
+      assert.equal(a.id, b.id);
+      assert.deepEqual(new Set(a.options), new Set(b.options));
+      assert.deepEqual(new Set([a.n, b.n]), new Set(a.options));
+      seen.push(a.id);
+    }
+  }
+  assert.deepEqual(seen.sort(), Object.keys(colors).sort());
+});
+
+test('the guided letter rounds span A–L and both cases', () => {
   const letters = flights.abc.flat();
   assert.equal(letters.map(q => q.id[0]).join(''), 'abcdefghijkl');
   assert.ok(letters.some(q => /[a-z]/.test(q.prompt)));
   assert.ok(letters.some(q => /[A-Z]/.test(q.prompt)));
+});
+
+test('free practice matches every letter A–Z in both directions to its own picture', () => {
+  assert.equal(letterWords.length, 26);
+  for (let i = 0; i < 26; i++) {
+    for (const reverse of [false, true]) {
+      const q = match(i, reverse);
+      assert.equal(q.kind, 'match');
+      assert.equal(q.index, i);
+      assert.equal(q.prompt, String.fromCharCode((reverse ? 97 : 65) + i));
+      checkAnswer(q);
+      checks.abc(q);
+    }
+  }
+});
+
+test('all listening prompts and personal responses have recordings', () => {
+  const lines = new Set(Object.values(flights).flat(2).filter(q=>q.kind!=="match").map(q => q.line).filter(Boolean));
+  for (const id of moods) lines.add("I'm " + id + '.');
+  for (const id of Object.keys(actions)) {
+    lines.add(hobby(id).line);
+    lines.add(hobby(id, [], true).line);
+  }
+  assert.equal(lines.size,42);
+  const missing = [...lines].filter(line => !Object.hasOwn(clips, line));
+  assert.deepEqual(missing, [], 'Missing recording(s): ' + missing.join(', '));
 });
 
 test('every recorded line has its own local MP3 with an MPEG frame after any ID3 tag', () => {

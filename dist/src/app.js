@@ -40,29 +40,60 @@ const shuffle=a=>{
 };
 const audio=new Audio();
 audio.preload='auto';
-function stopVoice(){
-  audio.pause();
+let utterance=0;
+function clearFocus(){
   document.querySelectorAll('.talking').forEach(b=>b.classList.remove('talking'));
 }
-audio.onended=stopVoice;
-function say(line,manual=false){
-  stopVoice();
-  const file=window.clips[line];
-  if(!file||(!manual&&(!state.sound||!state.auto)))return;
-  if(manual&&!state.sound){state.sound=true;save();refreshSound()}
-  const btn=$('.listen');
-  btn?.classList.add('talking');
-  audio.src=path(file);
-  audio.playbackRate=state.slow?0.8:1;
-  audio.play().catch(()=>btn?.classList.remove('talking'));
+function stopVoice(){
+  utterance++;
+  audio.onended=null;
+  audio.onerror=null;
+  audio.pause();
+  clearFocus();
 }
+// Reuse a single player for iOS. Each new tap cancels every remaining cue.
+function speak(cues,manual=false){
+  stopVoice();
+  if(!manual&&(!state.sound||!state.auto))return;
+  const playable=cues.filter(c=>c&&window.clips[c.key]);
+  if(!playable.length)return;
+  if(manual&&!state.sound){state.sound=true;save();refreshSound()}
+  const ticket=utterance;
+  function playCue(){
+    if(ticket!==utterance)return;
+    clearFocus();
+    const cue=playable.shift();
+    if(!cue)return;
+    const button=cue.node || $('.listen');
+    button?.classList.add('talking');
+    audio.src=path(window.clips[cue.key]);
+    audio.playbackRate=state.slow ? .92 : 1;
+    const skip=()=>{
+      if(ticket!==utterance)return;
+      audio.onended=audio.onerror=null;
+      clearFocus();
+      if(playable.length)setTimeout(playCue,100);
+    };
+    audio.onended=audio.onerror=skip;
+    audio.play().catch(()=>{if(audio.onerror===skip)skip()});
+  }
+  playCue();
+}
+function say(line,manual=false,node=null){speak([{key:line,node}],manual)}
 function refreshSound(){if($('.sound'))$('.sound').outerHTML=loud()}
-const toggleSound=()=>{
+function toggleSound(){
   state.sound=!state.sound;
   save();refreshSound();
-  if(state.sound)say(current?.clip,true);
+  if(state.sound&&current)repeat(true);
   else stopVoice();
-};
+}
+function repeat(manual=false){
+  const t=current;
+  if(!t)return;
+  if(t.preview==='quantity'){
+    speak([quantityCue(0),quantityCue(1)],manual);
+  }else say(t.clip,manual);
+}
 function sparkles(){
   $('#glints').innerHTML=Array.from({length:23},()=>`<i style="left:${rnd(2,98)}%;top:${rnd(9,87)}%;--s:${rnd(5,19)}px;--delay:${rnd(-6,0)}s"></i>`).join('');
 }
@@ -88,12 +119,12 @@ function setPage(view,html){
   window.scrollTo(0,0);
 }
 function home(){
-  stopVoice();current=null;
+  stopVoice();current=null;guided=null;
   const count=stars();
-  const tiles=topics.map(({id,title},i)=>`<button data-act="topic" data-k="${i}" class="topic ${id}" aria-label="${title}, ${Math.min(3,state.done[i])} מתוך 3 כוכבים">
+  const tiles=[5,0,1,2,3,4].map(i=>{const {id,title}=topics[i];return `<button data-act="topic" data-k="${i}" class="topic ${id}" aria-label="${title}, ${Math.min(3,state.done[i])} מתוך 3 כוכבים">
       ${badge(id,'topic-art')}<strong>${title}</strong>
       <span class="rating">${[0,1,2].map(n=>n<state.done[i]?badge('star'):icon('star')).join('')}</span>
-    </button>`).join('');
+    </button>`}).join('');
   const resume=state.last>=0&&state.resume[state.last];
   setPage('home',`<header class="top">
       <div class="cluster"><button data-act="album" class="score" aria-label="אספת ${count} כוכבים. פתיחת האלבום">${badge('star')}<span>${count}</span></button>
@@ -111,27 +142,28 @@ function home(){
 }
 function recommended(){
   if(state.last>=0&&state.resume[state.last])return state.last;
-  // Revisit subject agreement between topics instead of chaining the same lesson.
-  const order=[0,1,0,2,3,4,0,5,1,4,3,5,2,1,3,4,5,2];
+  const order=[5,1,0,5,3,2,4,5,0,1,3,4,0,2,1,3,4,2];
   const played=topics.map(()=>0);
   for(const i of order)if(++played[i]>state.done[i])return i;
   return (state.last+1)%topics.length;
 }
 function start(k){
+  guided=null;
   const topic=topics[k], round=state.done[k]%3;
   current={k,topic,round,index:state.resume[k]?.index??0,questions:flights[topic.id][round]};
   review=state.resume[k]?.review||[];
   state.last=k;
-  beginTask();
+  beginTask(true);
 }
 function flightBar(){
-  const {topic,index,solved}=current;
+  const {topic,index,solved,free,questions}=current;
   const n=index+(solved?1:0);
+  const progress=free?'<bdi>A – Z</bdi>':questions.map((_,i)=>n>i?badge('star'):`<i class="${i===n?'here':''}">${i+1}</i>`).join('');
   return `<header class="top">
     ${circle('home','house','חזרה הביתה')}
-    <div class="trail" aria-label="${topic.title}, משימה ${index+1} מתוך ${current.questions.length}">
+    <div class="trail" aria-label="${free?'כל האותיות':topic.title+', משימה '+(index+1)+' מתוך '+questions.length}">
       <div class="trail-title">${badge(topic.id)}${topic.title}</div>
-      <div class="pathway">${current.questions.map((_,i)=>n>i?badge('star'):`<i class="${i===n?'here':''}">${i+1}</i>`).join('')}</div>
+      <div class="${free?'free-path':'pathway'}">${progress}</div>
     </div>
     ${loud()}
   </header>`;
@@ -139,164 +171,240 @@ function flightBar(){
 function listenBtn(label='להאזנה חוזרת'){
   return `<button class="listen" data-act="listen" title="${label}" aria-label="${label}">${icon('sound')}</button>`;
 }
-function model(text,showAudio=true,markup=text){
-  return `<div class="model">${showAudio&&window.clips[text]?listenBtn():''}${eng(markup,'line')}</div>`;
+function model(text,markup=text){
+  return `<div class="model">${window.clips[text]?listenBtn():''}${eng(markup,'line')}</div>`;
 }
 function group(id,n=1){
   return `<div class="pictures n${n}">${pic(id).repeat(n)}</div>`;
 }
-function taskBoard(view){
+function taskBoard(view,kind='task-'+current.q.kind){
   setPage('flight',`${flightBar()}
     <div class="flight">
-      <section class="panel ${current.solved?'result':'task-'+current.q.kind}" aria-live="polite">${view}</section>
+      <section class="panel ${kind}" aria-live="polite">${view}</section>
     </div>`);
 }
 function options(body,cls=''){
-  const {choices}=current;
-  return `<div class="choices ${cls}">${choices.map((v,i)=>
+  return `<div class="choices ${cls}">${current.choices.map((v,i)=>
     `<button class="option" data-act="option" data-k="${i}">${body(v)}</button>`).join('')}</div>`;
 }
-function beginTask(){
+const goButton=(act,label)=>`<button class="primary" data-act="${act}">${icon('go')}<span>${label}</span></button>`;
+const atlasButton=()=>`<button class="ask atlas-btn" data-act="atlas">${badge('abc')}כל האותיות</button>`;
+const symbol=(c,cls='')=>eng(c,'glyph '+cls+(c==='I'?' serif':''));
+const printWord=q=>q.id==='yoyo'?'yo-yo':q.id;
+// Both cases share a baseline and em size. A touch colours the form, even if
+// the child cannot follow the stroke exactly. Keyboard activation fills it too.
+function preparePainting(){
+  document.querySelectorAll('button.pair-card').forEach(card=>{
+    const canvas=card.querySelector('canvas'), c=canvas.getContext('2d');
+    const ch=card.dataset.letter, ink=ch===ch.toUpperCase()?'#6034cf':'#e42f7c';
+    const width=canvas.width;
+    c.font='800 235px '+(ch==='I'?'Georgia,serif':'Rubik,Arial,sans-serif');
+    c.textAlign='center';
+    c.textBaseline='alphabetic';
+    c.fillStyle=ch===ch.toUpperCase()?'#dbcaff':'#ffd1e5';
+    c.fillText(ch,width/2,207);
+    c.lineWidth=3;c.strokeStyle=ink;
+    c.strokeText(ch,width/2,207);
+    c.globalCompositeOperation='source-atop';
+    c.fillStyle=c.strokeStyle=ink;
+    const fill=()=>{
+      c.fillRect(0,0,width,canvas.height);
+      card.classList.add('colored');
+    };
+    card.addEventListener('pointerup',e=>{if(e.isPrimary)fill()});
+    card.addEventListener('click',fill);
+    let stroke=null;
+    const draw=e=>{
+      const r=canvas.getBoundingClientRect();
+      const x=(e.clientX-r.left)*width/r.width;
+      const y=(e.clientY-r.top)*canvas.height/r.height;
+      c.beginPath();
+      if(stroke)c.moveTo(stroke.x,stroke.y);
+      else c.moveTo(x,y);
+      c.lineTo(x+.01,y);
+      c.lineWidth=55;c.lineCap='round';c.stroke();
+      stroke={x,y};
+    };
+    card.addEventListener('pointerdown',e=>{
+      if(!e.isPrimary)return;
+      card.setPointerCapture(e.pointerId);
+      draw(e);
+    });
+    card.addEventListener('pointermove',e=>{if(stroke&&e.isPrimary)draw(e)});
+    card.addEventListener('lostpointercapture',()=>{stroke=null});
+  });
+}
+function pairMarkup(q,interactive){
+  const tag=interactive?'button':'div';
+  return `<div class="twins" dir="ltr">${[q.upper,q.lower].map((ch,i)=>
+    `<${tag} class="pair-card ${i?'small':'big'}" data-letter="${ch}" aria-label="${ch} ${i?'קטנה':'גדולה'}">
+      ${interactive?'<canvas width="265" height="270" aria-hidden="true"></canvas>':symbol(ch)}
+      <span dir="rtl">${i?'קטנה':'גדולה'}</span>
+      ${interactive?badge('star','paint-star')+icon('crayon'):''}
+    </${tag}>`).join('')}<i>${icon('heart')}</i></div>`;
+}
+function learnLetter(){
+  const t=current,q=t.q;
+  t.preview='letters';
+  const nav=t.free?`<div class="browse" dir="ltr">
+    ${circle('previousLetter','arrow','לאות הקודמת')}
+    ${atlasButton()}
+    ${circle('nextLetter','arrow','לאות הבאה','rightward')}
+    </div>`:atlasButton();
+  taskBoard(`<h2>צבעי את שתי הצורות</h2>
+    <div class="letter-example">${pic(q.id)}${eng('<mark>'+q.lower+'</mark>'+printWord(q).slice(1))}</div>
+    ${pairMarkup(q,true)}
+    ${goButton('try','בואי ננסה')}
+    ${nav}`,'lesson alphabet');
+  preparePainting();
+  repeat();
+}
+// The library is independent of the three guided flights and their sticker progress.
+let guided=null;
+function atlas(){
+  stopVoice();
+  if(!current.free)guided=current;
+  current={free:true,topic:topics[5],index:0,questions:[],preview:'library'};
+  taskBoard(`<h2>בחרי אות</h2>
+    <div class="letter-grid" dir="ltr">${lessons.letterWords.map((id,i)=>{
+      const ch=id[0];
+      return `<button data-act="study" data-k="${i}">${symbol(ch.toUpperCase())}${symbol(ch)}</button>`;
+    }).join('')}</div>
+    <button class="ask" data-act="guided">${icon('arrow')}בחזרה למשחק</button>`,'lesson library');
+}
+function study(i,rev=false){
+  const q=lessons.match((i+26)%26,rev);
+  current={free:true,topic:topics[5],index:0,questions:[q],q,clip:q.line,choices:shuffle(q.options),miss:0};
+  learnLetter();
+}
+function quantityCue(i){
+  const {examples}=current;
+  return {key:examples[i].line,node:$('.example-tile[data-k="'+i+'"]')};
+}
+function dots(n){return `<span class="dots" aria-hidden="true">${'<i></i>'.repeat(n)}</span>`}
+function learnQuantity(){
+  const t=current;
+  t.preview='quantity';
+  t.examples=t.questions.filter(x=>x.id===t.q.id).sort((a,b)=>a.n-b.n);
+  taskBoard(`<h2>אחד או כמה?</h2>
+    <div class="examples" dir="ltr">${t.examples.map((q,i)=>
+      `<button class="example-tile" data-act="voiceGroup" data-k="${i}" dir="rtl">
+        <span class="demo-label">${icon('sound')}${lessons.countName(q.id,q.n)}</span>
+        ${group(q.id,q.n)}
+        ${eng('<strong>'+q.n+'</strong>'+dots(q.n),'verb')}
+      </button>`).join('')}</div>
+    ${goButton('try','בואי ננסה')}`,'lesson quantities');
+  repeat();
+}
+function beginTask(resuming=false){
   const t=current;
   const q=t.q=t.questions[t.index];
-  Object.assign(t,{clip:q.line,used:[],solved:false,miss:0,answer:null,assisted:false,hidden:false});
+  Object.assign(t,{clip:q.line,solved:false,miss:0,answer:null,assisted:false,hidden:false});
   state.resume[t.k]={index:t.index,review};
   save();
+  if(q.kind==='match')return learnLetter();
+  if(q.kind==='quantity'&&(resuming||t.index%2===0))return learnQuantity();
+  ask();
+}
+function ask(){
+  const t=current,q=t.q;
+  t.preview=null;
+  t.choices=shuffle(q.options);
   const prompt=`<h2>${q.title}</h2>`;
-  let content='', auto=false, hasTip=true;
-  t.choices=shuffle(q.options||[]);
+  const tips=`<div class="hints"><button class="tip" data-act="hint">${icon('tip')}רמז</button><p role="status"></p></div>`;
+  const listen=`<div class="hear">${listenBtn()}<span class="wave" aria-hidden="true">${'<i></i>'.repeat(9)}</span></div>`;
+  let content='';
   switch(q.kind){
     case 'listen':
     case 'compare':
-      auto=true;
-      content=model(q.line)+options(v=>{
-        if(q.kind==='compare')return q.id?pic(q.id,'relative-size size'+v):eng(v,'number');
-        return typeof v==='number'?group(q.id,v):pic(v);
-      },'images count'+t.choices.length);
+      content=listen+options(v=>{
+        if(q.kind==='compare')return q.id?pic(q.id,'size'+v):eng(v,'number');
+        return pic(v);
+      },'images count'+t.choices.length)+tips;
       break;
-    case 'gap': {
-      const [subject,,adj]=q.parts;
-      content=group(q.id,q.n)+`<div class="model">${eng(subject+' <span class="blank">?</span> '+adj+'.','line')}</div>`
-        +options(v=>eng(v),'answers');
+    case 'quantity':
+      content=`<div class="hear count-hear">${listenBtn()}<span class="quantity-key">${q.n}${dots(q.n)}</span></div>`
+        +options(n=>group(q.id,n),'images count2 groups')
+        +`<div class="help-row">${tips}<button class="ask" data-act="demo">${icon('sound')}דוגמה</button></div>`;
+      break;
+    case 'match':{
+      const findUpper=q.correct===q.upper;
+      const missing='<span class="missing">?</span>';
+      const given=symbol(q.prompt);
+      content=`<div class="pair-prompt">${pic(q.id)}
+        <div dir="ltr">${findUpper?missing+given:given+missing}</div></div>`
+        +options(v=>symbol(v),'letters')+`<div class="help-row">${tips}
+        <button class="ask" data-act="demo">${badge('abc')}נלמד שוב</button></div>`;
       break;
     }
-    case 'build':{
-      t.choices=shuffle(q.extra?[...q.parts,q.extra]:q.parts);
-      if(t.choices.every((v,i)=>v===q.parts[i])) t.choices.reverse();
-      content=`<div class="build-picture">${group(q.id,q.n)}${listenBtn('לשמוע את המשפט')}</div>
-        <div class="slots" dir="ltr">${q.parts.map(p=>`<span class="slot" style="--len:${p.length}"></span>`).join('')}</div>`
-        +options(v=>eng(v),'answers tiles');
-      break;
-    }
-    case 'match':
-      t.clip=null;
-      content=`<div class="match-prompt">${eng(q.prompt,'letter')}${pic(q.id)}</div>`+options(v=>eng(v),'answers letters');
-      break;
     case 'feel':
-      auto=true;hasTip=false;
-      content=model(q.line)+options(v=>pic(v),'emotions');
-      break;
-    case 'prefer':
-      auto=true;hasTip=false;t.clip=q.word;t.choices=[true,false];
-      content=pic(q.id,'feature')+model(q.word)+options(v=>v?icon('heart')+'אוהבת':icon('close')+'לא אוהבת','answers prefer-buttons');
-      break;
-    case 'say':
-      hasTip=false;
-      content=eng(q.question,'question')+group(q.id,q.n)+`<div class="starter" dir="ltr">${q.start}</div>
-      <div class="speaking-actions"><button class="primary" data-act="said">${icon('check')}<span>אמרתי!</span></button>
-      <button class="ask" data-act="hint">${icon('sound')}לשמוע דוגמה</button></div>`;
+    case 'favorite':
+      content=(q.kind==='feel'?listen:`<span class="like-heart">${icon('heart')}</span>`)+options(v=>pic(v),'emotions');
       break;
   }
-  taskBoard(prompt+content+(hasTip?`<div class="hints"><button class="tip" data-act="hint">${icon('tip')}רמז</button><p role="status"></p></div>`:''));
-  if(auto)say(t.clip);else stopVoice();
+  taskBoard(prompt+content);
+  if(!state.sound&&['listen','compare'].includes(q.kind))hint();
+  else repeat();
 }
 function choose(i){
   const t=current;
-  if(!t||t.solved)return;
+  if(!t||t.solved||t.preview)return;
   const q=t.q,v=t.choices[i];
-  if(q.kind==='feel'){
-    t.answer={id:v,line:"I'm "+v+'.',translation:translateMood(v)};
-  }else if(q.kind==='prefer'){
-    t.answer=v?q:{id:q.id,line:q.negative,translation:q.noText};
-  }else if(q.kind==='build'){
-    if(t.used.includes(v))return;
-    if(q.parts[t.used.length]!==v){miss(i);return}
-    const slot=document.querySelectorAll('.slot')[t.used.length];
-    slot.textContent=v;
-    slot.classList.add('filled');
-    $(`.option[data-k="${i}"]`).disabled=true;
-    t.used.push(v);
-    $('.hints p').textContent='';
-    $('.option.guide')?.classList.remove('guide');
-    if(t.used.length<q.parts.length)return;
-  }else if(v!==q.correct){miss(i);return}
+  if(q.kind==='feel')t.answer={id:v,line:"I'm "+v+'.',translation:translateMood(v)};
+  else if(q.kind==='favorite')t.answer=lessons.hobby(v);
+  else if(v!==q.correct){
+    t.miss++;
+    const el=$(`.option[data-k="${i}"]`);
+    if(state.motion)el.animate([{transform:'translateX(0)'},{transform:'translateX(-7px)'},{transform:'translateX(6px)'},{transform:'translateX(0)'}],{duration:320});
+    el.classList.add('retry');
+    setTimeout(()=>el.classList.remove('retry'),480);
+    hint();
+    return;
+  }
   solved();
 }
-function miss(i){
-  const t=current;
-  t.miss++;
-  t.assisted=true;
-  const el=$(`.option[data-k="${i}"]`);
-  if(state.motion)el.animate([{transform:'translateX(0)'},{transform:'translateX(-7px)'},{transform:'translateX(6px)'},{transform:'translateX(-3px)'},{transform:'translateX(0)'}],{duration:320});
-  el.classList.add('retry');
-  setTimeout(()=>el.classList.remove('retry'),530);
-  hint(t.miss>1);
-}
-function hint(guide=true){
+function hint(){
   const t=current, q=t.q;
-  if(t.solved)return;
   t.assisted=true;
-  if(q.kind==='say'){solved();return}
-  let text=q.tip;
-  if(q.kind==='build'){
-    if(t.used.length===0) text='התחילי במילים '+q.parts[0]+'.';
-    else if(q.verb&&t.used.length===1)text=q.n>1?'יש כאן כמה. בחרי are.':'יש רק אחד. בחרי is.';
-    else if(t.used.length===2)text=q.verb?'סיימי בצבע.':'סיימי בשם של מה שרואים.';
-  }
-  $('.hints p').textContent=text;
-  if(guide){
-    const correct=q.kind==='build'?q.parts[t.used.length]:q.correct;
-    $(`.option[data-k="${t.choices.indexOf(correct)}"]`).classList.add('guide');
-  }
-  say(t.clip,guide&&state.sound);
+  const correct=$(`.option[data-k="${t.choices.indexOf(q.correct)}"]`);
+  correct.classList.add('guide');
+  if(q.kind==='match'){
+    $('.missing').innerHTML=symbol(q.correct);
+  }else if(q.kind==='quantity'){
+    correct.querySelectorAll('img').forEach((img,i)=>img.style.animationDelay=(i*.25)+'s');
+  }else $('.hints p').textContent=q.tip;
+  repeat(state.sound);
 }
 function solved(){
-  const t=current;
-  if(!t||t.solved)return;
-  stopVoice();
-  const q=t.q;
+  const t=current,q=t.q;
   t.solved=true;
   const result=t.answer||q;
-  t.clip=window.clips[result.line]?result.line:null;
-  const match=q.kind==='match', voice=q.kind==='say';
-  const personal=['prefer','feel'].includes(q.kind);
-  const cheers=['נהדר, איימי!','כל הכבוד!','איזה יופי!','הצלחת!'];
-  let title=personal?'זו הבחירה שלך!':voice?(t.assisted?'נאמר יחד!':'יופי שניסית!'):cheers[t.index];
-  let display=result.id?group(result.id,result.n):"";
-  if(q.kind==='compare')display='<div class="comparison">'+t.choices.map(v=>'<span class="'+(v===q.correct?'chosen':'')+'">'+(q.id?pic(q.id,'size'+v):eng(v,'number'))+'</span>').join('')+'</div>';
-  if(match)display=pic(q.id,'feature');
-  // Highlight the two linked changes in a plural and the position of a color word.
-  let words=result.line;
-  if(q.verb){
-    const suffix=q.n>1?'<mark>s</mark>':'';
-    words='The '+q.id+suffix+' <mark>'+q.verb+'</mark> '+q.parts[2]+'.';
-  }else if(q.parts){
-    words=q.parts[0]+' <mark>'+q.parts[1]+'</mark> '+q.id+'.';
-  }else if(match){
-    words=q.line.replace(' · '+q.id,' · <mark>'+q.id[0]+'</mark>'+q.id.slice(1));
+  t.clip=result.line;
+  const title=t.answer?'איזה יופי!':['נהדר, איימי!','כל הכבוד!','איזה יופי!','הצלחת!'][t.index];
+  const nextButton=goButton('next',t.index===3?'לסיום':'קדימה');
+  if(q.kind==='match'){
+    taskBoard(`<h2>${title}</h2>
+      <div class="letter-example">${pic(q.id)}${eng('<mark>'+q.lower+'</mark>'+printWord(q).slice(1))}</div>
+      ${pairMarkup(q,false)}
+      <div class="follow">${(t.free?goButton('nextLetter','האות הבאה'):nextButton)+atlasButton()}</div>
+      ${t.free?'<button class="ask" data-act="otherCase">הפוך '+icon('arrow')+'</button>':''}`,'result alphabet');
+  }else{
+    let display=result.id?group(result.id,result.n):'';
+    if(q.kind==='compare')display='<div class="comparison">'+t.choices.map(v=>'<span class="'+(v===q.correct?'chosen':'')+'">'+(q.id?pic(q.id,'size'+v):eng(v,'number'))+'</span>').join('')+'</div>';
+    let words=result.line;
+    if(q.kind==='quantity'){
+      const suffix=q.n>1?'<mark>s</mark>':'';
+      words='The '+q.id+suffix+' <mark>'+q.verb+'</mark> '+q.line.split(' ').at(-1);
+    }
+    t.words=words;
+    taskBoard(`<h2>${title}</h2>
+      <div class="showcase">${display}</div>
+      ${model(result.line,words)}
+      <p class="translation">${result.translation}</p>
+      <p class="turn">עכשיו תורך להגיד בקול</p>
+      <div class="follow">${nextButton}<button class="ask" data-act="hide">${icon('eye')}אנסה לבד</button></div>`,'result');
   }
-  t.words=words;
-  const prompt=match?'אמרי את האות ואת המילה בקול':voice&&!t.assisted?'הקשיבי והשווי למה שאמרת':'עכשיו אמרי את המשפט בקול';
-  taskBoard(`<h2>${title}</h2>
-    <div class="showcase">${display}</div>
-    ${model(result.line,true,words)}
-    <p class="translation">${result.translation}</p>
-    <p class="turn">${q.kind==='listen'&&q.line.split(' ').length===1?'עכשיו אמרי את המילה בקול':prompt}</p>
-    <div class="follow">
-      <button class="primary" data-act="next">${icon('arrow')}<span>${t.index===3?'לסיום':'הבא'}</span></button>
-      <button class="ask" data-act="hide">אנסה לבד</button>
-    </div>`);
-  if(t.clip)say(t.clip,voice&&t.assisted);
+  repeat();
   burst();
 }
 function hideModel(){
@@ -304,7 +412,7 @@ function hideModel(){
   t.hidden=!t.hidden;
   $('.line').innerHTML=t.hidden?'• • •':t.words;
   $('.translation').style.visibility=t.hidden?'hidden':'visible';
-  $('[data-act=hide]').textContent=t.hidden?'הראי לי':'אנסה לבד';
+  $('[data-act=hide]').innerHTML=icon('eye')+(t.hidden?'הראי לי':'אנסה לבד');
   if(t.hidden)stopVoice();
 }
 function next(){
@@ -339,22 +447,25 @@ function bonus(){
   const k=state.last, topic=topics[k].id;
   const batch=(state.done[k]-1)%3;
   let bank=flights[topic][batch];
-  if(topic==='abc')bank=flights.words[batch];
-  const available=bank.filter(q=>window.clips[q.line]&&!['feel','prefer'].includes(q.kind));
+
+  const available=bank.filter(q=>q.kind==='match'||(window.clips[q.line]&&q.kind!=='feel'));
   // Revisit models that needed a hint first. Avoid repeating the same line twice.
   const pool=shuffle(available).sort((a,b)=>Number(review.includes(b.line))-Number(review.includes(a.line)));
   const questions=pool.filter((q,i)=>pool.findIndex(v=>v.line===q.line&&v.id===q.id)===i);
   for(const q of pool)if(questions.length<3&&!questions.includes(q))questions.push(q);
   questions.length=3;
-  current={topic:{id:'star',title:'טיסת בונוס'},questions,index:0};
+  current={bonus:true,topic:{id:'star',title:'טיסת בונוס'},questions,index:0};
   showSky();
 }
 function showSky(){
   const t=current,q=t.q=t.questions[t.index];
   t.clip=q.line;t.solved=false;t.miss=0;
-  if(q.verb){
+  if(q.kind==='match'){
+    t.target=q.correct;
+    t.choices=shuffle(q.options);
+  }else if(q.verb){
     t.target=q.n;
-    t.choices=shuffle([1,q.n>1?q.n:2]);
+    t.choices=shuffle(q.options);
   }else if(q.kind==='compare'){
     t.target=q.correct;
     t.choices=shuffle(q.options);
@@ -366,19 +477,23 @@ function showSky(){
   const orb=v=>{
     if(q.kind==='compare')return q.id?pic(q.id,'size'+v):eng(v,'number');
     if(q.verb)return group(q.id,v);
+    if(q.kind==='match')return symbol(v);
     return pic(v);
   };
+  const radio=q.kind==='match'?`${pic(q.id,'bonus-pic')}<span class="signal">${symbol(q.prompt)}</span>`: `${listenBtn()}<div class="signal" aria-live="polite">${q.kind==='quantity'?q.title:q.kind==='compare'&&!q.id?'הקשיבי ובחרי מספר':'הקשיבי ובחרי תמונה'}</div>`;
   setPage('bonus',flightBar()+`<section class="sky">
-    <div class="radio">${listenBtn()}<div class="signal" aria-live="polite">${q.kind==='compare'&&!q.id?'הקשיבי ובחרי מספר':'הקשיבי ובחרי תמונה'}</div>
-      <button aria-label="גלי את המילים" class="tip" data-act="reveal">${icon('tip')}</button></div>
+    <div class="radio">${radio}
+      <button aria-label="רמז" class="tip" data-act="reveal">${icon('tip')}</button></div>
     <div class="orbs">${t.choices.map((v,i)=>`<button class="orb" data-act="catch" data-k="${i}">${orb(v)}</button>`).join('')}</div>
     <div class="runway">${art('pilot','aviator')}<button class="primary" data-act="advance" hidden>${icon('arrow')}<span>${t.index===2?'לגביע':'הבא'}</span></button></div>
     </section>`);
-  if(!state.sound||!state.auto)reveal();
+  if(!state.sound&&q.kind!=='match')reveal();
   say(t.clip);
 }
 function reveal(){
-  $('.signal').innerHTML=eng(current.clip);
+  const q=current.q;
+  $('.signal').innerHTML=q.kind==='match'?eng(q.upper+' '+q.lower):eng(current.clip);
+  if(!current.solved)document.querySelectorAll('.orb')[current.choices.indexOf(current.target)].classList.add('target');
 }
 function catchOrb(b){
   const t=current;
@@ -414,7 +529,7 @@ function advance(){
   current=null;
   setPage('win',`<header class="top">${circle('home','house','חזרה הביתה')}${loud()}</header>
     <div class="flight"><section class="panel win">
-    <h2>אלופת השמיעה!</h2>
+    <h2>אלופת הטיסה!</h2>
     <div class="prize">${art('prizes/19','','גביע זהב')}</div>
     <p class="won">אספת שלושה כוכבים!</p>
     <div class="follow"><button class="primary" data-act="play">${icon('arrow')}<span>עוד משחק</span></button>
@@ -436,8 +551,8 @@ function settings(){
     ${setting('motion','תנועה ונצנצים')}
     <div class="note">
       <h3>להורים</h3>
-      <p>בכל טיסה ארבע משימות. תנו לאיימי רגע לנסות לבד, ואז לחצו על הרמקול כדי לשמוע דוגמה. לחיצה על ״אנסה לבד״ מסתירה את המילים.</p>
-      <p>אין הקלטה או בדיקה של הדיבור. הכוכבים מסמנים סיום סבב. במשחק האותיות ובחלק מהמשפטים התרגול חזותי.</p>
+      <p>נוגעים בשתי הצורות של האות כדי לצבוע אותן. לוחצים על הכפתור הצהוב כדי למצוא את הזוג. ב״כל האותיות״ אפשר לחקור גם את האותיות שעדיין לא נלמדו.</p>
+      <p>אין הקלטה או בדיקה של הדיבור. הכוכבים מסמנים סיום סבב. תרגול האותיות חזותי. במשחקי ההאזנה אפשר להפעיל שוב את ההקלטה בלחיצה על הרמקול.</p>
       <p>${persistent?'ההתקדמות נשמרת בדפדפן הזה.':'השמירה אינה זמינה כאן. ההתקדמות תישמר רק עד סגירת המשחק.'}</p>
       <strong>משימות שהושלמו · ${state.tried}</strong>
     </div>`,'settings');
@@ -533,7 +648,16 @@ document.addEventListener('click',event=>{
     case 'unlock': unlock(+b.dataset.k);break;
     case 'launch': popup.close();start(+b.dataset.k);break;
     case 'close': popup.close();break;
-    case 'listen': say(current.clip,true);break;
+    case 'listen': repeat(true);break;
+    case 'try': ask();break;
+    case 'atlas': atlas();break;
+    case 'study': study(+b.dataset.k);break;
+    case 'guided': current=guided;guided=null;beginTask(true);break;
+    case 'previousLetter': study(current.q.index-1);break;
+    case 'nextLetter': study(current.q.index+1);break;
+    case 'otherCase': study(current.q.index,current.q.prompt===current.q.upper);break;
+    case 'voiceGroup': speak([quantityCue(+b.dataset.k)],true);break;
+    case 'demo': current.q.kind==='match'?learnLetter():learnQuantity();break;
     case 'option': choose(+b.dataset.k);break;
     case 'hint': hint();break;
     case 'bonus': bonus();break;
@@ -541,7 +665,6 @@ document.addEventListener('click',event=>{
     case 'advance': advance();break;
     case 'reveal': reveal();break;
     case 'next': next();break;
-    case 'said': solved();break;
     case 'hide': hideModel();break;
   }
 });
